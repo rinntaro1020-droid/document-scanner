@@ -311,6 +311,7 @@ body{font-feature-settings:"palt"}
 <input type="file" id="fCam" accept="image/*" capture="environment" hidden>
 <input type="file" id="fPick" accept="image/*" multiple hidden>
 
+<script src="lib/cvscan.js"></script>
 <script>
 "use strict";
 const $=s=>document.querySelector(s);
@@ -327,10 +328,10 @@ scan:'<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/>',full:'<rect x="5" y="5
 function paintIcons(root=document){root.querySelectorAll('svg[data-i]').forEach(s=>{s.setAttribute('viewBox','0 0 24 24');s.classList.add('i');s.innerHTML=ICONS[s.dataset.i]||'';s.removeAttribute('data-i');});}
 paintIcons();
 
-const cv=(w,h)=>{const c=document.createElement('canvas');c.width=Math.max(1,Math.round(w));c.height=Math.max(1,Math.round(h));return c;};
+const mkc=(w,h)=>{const c=document.createElement('canvas');c.width=Math.max(1,Math.round(w));c.height=Math.max(1,Math.round(h));return c;};
 const toBlob=(c,q=.88)=>new Promise(r=>c.toBlob(r,'image/jpeg',q));
 const clamp=(v,a,b)=>v<a?a:v>b?b:v;
-function scaled(src,maxSide){const s=Math.min(1,maxSide/Math.max(src.width,src.height));const c=cv(src.width*s,src.height*s);const x=c.getContext('2d');x.imageSmoothingQuality='high';x.drawImage(src,0,0,c.width,c.height);return c;}
+function scaled(src,maxSide){const s=Math.min(1,maxSide/Math.max(src.width,src.height));const c=mkc(src.width*s,src.height*s);const x=c.getContext('2d');x.imageSmoothingQuality='high';x.drawImage(src,0,0,c.width,c.height);return c;}
 const nextFrame=()=>new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)));
 let toastT;function toast(m){const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>t.hidden=true,2600);}
 async function busy(on){$('#busy').hidden=!on;if(on)await nextFrame();}
@@ -445,9 +446,14 @@ async function openCam(d){
 }
 function stopCam(){if(camStream){camStream.getTracks().forEach(t=>t.stop());camStream=null;}$('#camVideo').srcObject=null;}
 function updCam(){$('#camN').textContent=camShots.length;$('#camDone').disabled=!camShots.length;}
-$('#camShot').onclick=()=>{
+$('#camShot').onclick=async()=>{
   const v=$('#camVideo');if(!v.videoWidth)return;
-  const c=cv(v.videoWidth,v.videoHeight);c.getContext('2d').drawImage(v,0,0);
+  const f0=$('#flash');f0.classList.remove('go');void f0.offsetWidth;f0.classList.add('go');
+  try{ // full-sensor still with autofocus when the browser offers it
+    const tr=camStream&&camStream.getVideoTracks()[0];
+    if(tr&&window.ImageCapture){const ic=new ImageCapture(tr);const blob=await ic.takePhoto();if(blob&&blob.size>0){camShots.push(new File([blob],'shot.jpg',{type:blob.type||'image/jpeg'}));updCam();return;}}
+  }catch(e){}
+  const c=mkc(v.videoWidth,v.videoHeight);c.getContext('2d').drawImage(v,0,0);
   const f=$('#flash');f.classList.remove('go');void f.offsetWidth;f.classList.add('go');
   c.toBlob(b=>{camShots.push(new File([b],'shot.jpg',{type:'image/jpeg'}));updCam();},'image/jpeg',.92);
 };
@@ -501,6 +507,14 @@ function showOcrSheet(text){
   s.querySelector('#oCopy').onclick=async()=>{try{await navigator.clipboard.writeText(ta.value);toast('コピーしました');}catch(e){ta.select();toast('選択しました。長押しでコピーしてください');}};
   s.querySelector('#oSave').onclick=()=>saveFile(`${safeName(curDoc.name)}-${viewIdx+1}.txt`,ta.value||' ');
 }
+async function ocrImage(blob){
+  try{
+    const bmp=await createImageBitmap(blob),long=Math.max(bmp.width,bmp.height),k=Math.min(2.5,Math.max(1,2800/long));
+    if(k<=1.05)return blob;
+    const c=mkc(bmp.width*k,bmp.height*k),x=c.getContext('2d');x.imageSmoothingQuality='high';x.drawImage(bmp,0,0,c.width,c.height);
+    return await new Promise(r=>c.toBlob(r,'image/png'));
+  }catch(e){return blob;}
+}
 $('#vOcr').onclick=async()=>{
   const p=curDoc.pages[viewIdx];
   if(p.text!=null){showOcrSheet(p.text);return;}
@@ -508,7 +522,7 @@ $('#vOcr').onclick=async()=>{
   try{
     const w=await getOcr(m=>{if(m.status==='recognizing text')b.textContent=`文字認識中… ${Math.round(m.progress*100)}%`;});
     b.textContent='文字認識中… 0%';
-    const r=await w.recognize(p.result);
+    const r=await w.recognize(await ocrImage(p.result));
     p.text=(r.data.text||'').replace(/([\u3040-\u30ff\u3400-\u9fff]) +(?=[\u3040-\u30ff\u3400-\u9fff])/g,'$1').trim();
     await persist(curDoc);b.hidden=true;b.textContent='処理中…';showOcrSheet(p.text);
   }catch(e){b.hidden=true;b.textContent='処理中…';toast('文字認識を開始できませんでした');}
@@ -528,12 +542,12 @@ async function loadImage(file){
   const w=bmp.width||bmp.naturalWidth,h=bmp.height||bmp.naturalHeight;
   return drawTo(bmp,w,h);
 }
-function drawTo(bmp,w,h){const s=Math.min(1,2200/Math.max(w,h));const c=cv(w*s,h*s);const x=c.getContext('2d');x.imageSmoothingQuality='high';x.drawImage(bmp,0,0,c.width,c.height);return c;}
+function drawTo(bmp,w,h){const s=Math.min(1,3200/Math.max(w,h));const c=mkc(w*s,h*s);const x=c.getContext('2d');x.imageSmoothingQuality='high';x.drawImage(bmp,0,0,c.width,c.height);return c;}
 
 function boxBlur(g,w,h){const o=new Float32Array(g.length);for(let y=0;y<h;y++)for(let x=0;x<w;x++){let s=0,n=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const xx=x+dx,yy=y+dy;if(xx>=0&&yy>=0&&xx<w&&yy<h){s+=g[yy*w+xx];n++;}}o[y*w+x]=s/n;}return o;}
 function detect(src){
   const W=src.width,H=src.height,k=200/Math.max(W,H),w=Math.max(8,Math.round(W*k)),h=Math.max(8,Math.round(H*k));
-  const t=cv(w,h),tc=t.getContext('2d',{willReadFrequently:true});tc.drawImage(src,0,0,w,h);
+  const t=mkc(w,h),tc=t.getContext('2d',{willReadFrequently:true});tc.drawImage(src,0,0,w,h);
   const d=tc.getImageData(0,0,w,h).data;let g=new Float32Array(w*h);
   for(let i=0;i<w*h;i++)g[i]=.299*d[i*4]+.587*d[i*4+1]+.114*d[i*4+2];
   g=boxBlur(boxBlur(g,w,h),w,h);
@@ -566,7 +580,7 @@ function detect(src){
 }
 
 /* ---------- 台形補正 ---------- */
-function warp(src,pts){
+function warpLegacy(src,pts){
   const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
   let W=Math.max(dist(pts[0],pts[1]),dist(pts[3],pts[2])),H=Math.max(dist(pts[0],pts[3]),dist(pts[1],pts[2]));
   const k=Math.min(1,2000/Math.max(W,H));W=Math.max(16,Math.round(W*k));H=Math.max(16,Math.round(H*k));
@@ -577,7 +591,7 @@ function warp(src,pts){
   else{const den=dx1*dy2-dx2*dy1;g=(dx3*dy2-dx2*dy3)/den;hh=(dx1*dy3-dx3*dy1)/den;}
   a=x1-x0+g*x1;b=x3-x0+hh*x3;c=x0;d=y1-y0+g*y1;e=y3-y0+hh*y3;f=y0;
   const sw=src.width,sh=src.height,sd=src.getContext('2d',{willReadFrequently:true}).getImageData(0,0,sw,sh).data;
-  const out=cv(W,H),oc=out.getContext('2d'),od=oc.createImageData(W,H),o=od.data;
+  const out=mkc(W,H),oc=out.getContext('2d'),od=oc.createImageData(W,H),o=od.data;
   for(let y=0;y<H;y++){const v=(y+.5)/H;for(let x=0;x<W;x++){const u=(x+.5)/W,z=g*u+hh*v+1;
     const sx=(a*u+b*v+c)/z-.5,sy=(d*u+e*v+f)/z-.5;
     const ix=Math.floor(sx),iy=Math.floor(sy),fx=sx-ix,fy=sy-iy,i=(y*W+x)*4;
@@ -599,21 +613,21 @@ function sep(a,w,h,r,isMax){
 }
 function estimateBg(c){
   const k=Math.max(c.width,c.height)/150,w=Math.max(8,Math.round(c.width/k)),h=Math.max(8,Math.round(c.height/k));
-  const s=cv(w,h),sc=s.getContext('2d',{willReadFrequently:true});sc.imageSmoothingQuality='high';sc.drawImage(c,0,0,w,h);
+  const s=mkc(w,h),sc=s.getContext('2d',{willReadFrequently:true});sc.imageSmoothingQuality='high';sc.drawImage(c,0,0,w,h);
   const d=sc.getImageData(0,0,w,h).data;let a=new Float32Array(w*h*3);
   for(let i=0;i<w*h;i++){a[i*3]=d[i*4];a[i*3+1]=d[i*4+1];a[i*3+2]=d[i*4+2];}
   a=sep(a,w,h,2,true);a=sep(a,w,h,4,false);a=sep(a,w,h,4,false);
   const id=sc.createImageData(w,h);for(let i=0;i<w*h;i++){id.data[i*4]=a[i*3];id.data[i*4+1]=a[i*3+1];id.data[i*4+2]=a[i*3+2];id.data[i*4+3]=255;}
   sc.putImageData(id,0,0);
-  const big=cv(c.width,c.height),bc=big.getContext('2d',{willReadFrequently:true});bc.imageSmoothingQuality='high';bc.drawImage(s,0,0,big.width,big.height);
+  const big=mkc(c.width,c.height),bc=big.getContext('2d',{willReadFrequently:true});bc.imageSmoothingQuality='high';bc.drawImage(s,0,0,big.width,big.height);
   return bc.getImageData(0,0,big.width,big.height).data;
 }
 function rotateC(src,r){
-  const q=((r%4)+4)%4,sw=src.width,sh=src.height,c=q%2?cv(sh,sw):cv(sw,sh),x=c.getContext('2d',{willReadFrequently:true});
+  const q=((r%4)+4)%4,sw=src.width,sh=src.height,c=q%2?mkc(sh,sw):mkc(sw,sh),x=c.getContext('2d',{willReadFrequently:true});
   x.translate(c.width/2,c.height/2);x.rotate(q*Math.PI/2);x.drawImage(src,-sw/2,-sh/2);return c;
 }
 const lv=x=>clamp((x-.22)/(.93-.22),0,1)*255;
-function pipeline(src,p){
+function pipelineLegacy(src,p){
   const c=rotateC(src,p.rot),w=c.width,h=c.height,ctx=c.getContext('2d',{willReadFrequently:true});
   const id=ctx.getImageData(0,0,w,h),d=id.data;
   if(p.filter!=='orig'){
@@ -630,6 +644,12 @@ function pipeline(src,p){
   ctx.putImageData(id,0,0);return c;
 }
 
+function warp(src,pts){if(CVS.ready){try{return CVS.warp(src,pts,2800);}catch(e){console.error(e);}}return warpLegacy(src,pts);}
+function pipeline(src,p){if(CVS.ready){try{return CVS.filter(src,p);}catch(e){console.error(e);}}return pipelineLegacy(src,p);}
+async function autoCorners(c){
+  try{if(!CVS.ready)await Promise.race([CVS.load(),new Promise((_,j)=>setTimeout(()=>j(new Error('slow')),25000))]);return CVS.detect(c);}
+  catch(e){console.error(e);return detect(c);}
+}
 /* ---------- スキャンの流れ ---------- */
 async function startScan(files,doc){S={doc,files,i:0,editIdx:null};await nextFile();}
 async function nextFile(){
@@ -637,7 +657,7 @@ async function nextFile(){
   await busy(true);
   try{
     const f=S.files[S.i];S.orig=await loadImage(f);S.origBlob=await toBlob(S.orig,.92);
-    S.corners=detect(S.orig);S.p={filter:'enhance',b:0,c:100,rot:0};
+    S.corners=await autoCorners(S.orig);S.p={filter:'enhance',b:0,c:100,rot:0};
   }catch(e){await busy(false);toast('画像を読み込めませんでした');S.i++;return nextFile();}
   await busy(false);showCrop();
 }
@@ -677,9 +697,9 @@ function loupe(k,r){
   l.hidden=false;const left=(ox+cx*sc)<r.width/2;l.style.left=left?'auto':'12px';l.style.right=left?'12px':'auto';
   x.fillStyle='#000';x.fillRect(0,0,208,208);x.drawImage(S.orig,cx-half,cy-half,half*2,half*2,0,0,208,208);
 }
-$('#cAuto').onclick=()=>{S.corners=detect(S.orig);layoutCrop();};
+$('#cAuto').onclick=async()=>{await busy(true);try{S.corners=await autoCorners(S.orig);}finally{await busy(false);}layoutCrop();};
 $('#cFull').onclick=()=>{const W=S.orig.width,H=S.orig.height;S.corners=[[0,0],[W,0],[W,H],[0,H]];layoutCrop();};
-function rotSrc(dir){S.orig=rotateC(S.orig,dir);const W=S.orig.width,H=S.orig.height;S.origBlob=null;S.corners=detect(S.orig);showCrop();}
+async function rotSrc(dir){S.orig=rotateC(S.orig,dir);S.origBlob=null;await busy(true);try{S.corners=await autoCorners(S.orig);}finally{await busy(false);}showCrop();}
 $('#cRotL').onclick=()=>rotSrc(-1);$('#cRotR').onclick=()=>rotSrc(1);
 $('#cropCancel').onclick=()=>{const d=S.doc;S=null;if(d){curDoc=d;renderDoc();}else renderLib();};
 $('#cNext').onclick=async()=>{
@@ -770,7 +790,7 @@ $('#docPdf').onclick=()=>{
 
 /* ---------- サンプル書類 ---------- */
 function sampleFile(){
-  const c=cv(1400,1800),x=c.getContext('2d');
+  const c=mkc(1400,1800),x=c.getContext('2d');
   const bgG=x.createLinearGradient(0,0,1400,1800);bgG.addColorStop(0,'#4a4540');bgG.addColorStop(1,'#2c2926');x.fillStyle=bgG;x.fillRect(0,0,1400,1800);
   x.save();x.translate(700,920);x.transform(1,.05,-.1,1,0,0);x.rotate(-.09);
   x.shadowColor='rgba(0,0,0,.5)';x.shadowBlur=40;x.shadowOffsetY=18;x.fillStyle='#f4f2ec';x.fillRect(-400,-560,800,1120);x.shadowColor='transparent';
@@ -789,6 +809,7 @@ function sampleFile(){
 
 /* ---------- 起動 ---------- */
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+setTimeout(()=>CVS.load().catch(()=>{}),800);
 (async()=>{await DB.open();const all=await DB.all();docs=all.filter(x=>x.kind!=='folder');folders=all.filter(x=>x.kind==='folder').sort((a,b)=>a.created-b.created);renderLib();})();
 </script>
 </body>
